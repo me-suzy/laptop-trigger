@@ -56,10 +56,15 @@
 <script>
   // Secrets live only in the URL hash: #<topic>:<secret>
   // They are never sent to GitHub (the hash stays in the browser).
+  // Optional third part after "|" carries the private laptop link, so one
+  // bookmark sets everything up: #<topic>:<secret>|<https://host/?k=...>
   const raw = decodeURIComponent(location.hash.slice(1));
-  const sep = raw.indexOf(":");
-  const TOPIC = sep > -1 ? raw.slice(0, sep) : "";
-  const SECRET = sep > -1 ? raw.slice(sep + 1) : "";
+  const bar = raw.indexOf("|");
+  const creds = bar > -1 ? raw.slice(0, bar) : raw;
+  const presetLink = bar > -1 ? raw.slice(bar + 1).trim() : "";
+  const sep = creds.indexOf(":");
+  const TOPIC = sep > -1 ? creds.slice(0, sep) : "";
+  const SECRET = sep > -1 ? creds.slice(sep + 1) : "";
 
   const btn = document.getElementById("go");
   const status = document.getElementById("status");
@@ -68,8 +73,13 @@
   const runner = document.getElementById("runner");
 
   const STORE_KEY = "laptopRunnerLink";
-  const stored = localStorage.getItem(STORE_KEY);
-  if (stored) runner.value = stored;
+  if (presetLink) {
+    runner.value = presetLink;
+    localStorage.setItem(STORE_KEY, presetLink);
+  } else {
+    const stored = localStorage.getItem(STORE_KEY);
+    if (stored) runner.value = stored;
+  }
   runner.addEventListener("change", () => {
     const value = runner.value.trim();
     if (value) localStorage.setItem(STORE_KEY, value);
@@ -120,6 +130,21 @@
       .finally(() => clearTimeout(timer));
   }
 
+  // Works against every build, new or old: the app answers a valid key with a
+  // 302 to the same path, which surfaces here as an opaqueredirect. ngrok's
+  // offline page is a plain 404, so it cannot produce one.
+  function redirectsLikeServer(url, ms) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), ms);
+    const probeURL = url.origin + "/?k=" +
+      encodeURIComponent(url.searchParams.get("k")) + "&t=" + Date.now();
+    return fetch(probeURL, { mode: "no-cors", redirect: "manual",
+                             cache: "no-store", signal: ctl.signal })
+      .then((r) => r.type === "opaqueredirect")
+      .catch(() => false)
+      .finally(() => clearTimeout(timer));
+  }
+
   function domainAnswers(origin, ms) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), ms);
@@ -132,6 +157,7 @@
   async function probe(ms) {
     const url = laptopURL();
     if (!url) return "unknown";
+    if (await redirectsLikeServer(url, ms)) return "up";
     if (await healthOK(url.origin, ms)) return "up";
     if (await domainAnswers(url.origin, ms)) return "edge";
     return "down";
@@ -145,7 +171,7 @@
       dot.textContent = "● Server is answering";
     } else if (state === "edge") {
       dot.className = "warn";
-      dot.textContent = "● Answering, but too old to confirm — update the laptop";
+      dot.textContent = "● ngrok answers, your server does not";
     } else if (state === "down") {
       dot.className = "err";
       dot.textContent = "● No answer from the laptop";
