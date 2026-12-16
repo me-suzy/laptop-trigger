@@ -15,7 +15,7 @@
     background: radial-gradient(circle at 30% 20%, #7c2d12, #0f172a 70%);
     color: #f8fafc;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    padding: 24px; gap: 26px; text-align: center;
+    padding: 24px; gap: 20px; text-align: center;
   }
   h1 { margin: 0; font-size: 22px; opacity: .9; }
   button {
@@ -24,38 +24,36 @@
     background: linear-gradient(145deg, #f97316, #c2410c);
     color: white; font-size: 26px; font-weight: 700; line-height: 1.2;
     box-shadow: 0 20px 40px rgba(249,115,22,.35), inset 0 -6px 12px rgba(0,0,0,.25);
-    transition: transform .08s ease;
+    transition: background .4s ease, box-shadow .4s ease, transform .08s ease;
   }
   button:active { transform: scale(.96); }
-  button[disabled] { filter: grayscale(.6) brightness(.7); cursor: wait; }
-  #status { min-height: 44px; font-size: 16px; opacity: .9; max-width: 320px; }
-  .ok { color: #4ade80; } .err { color: #f87171; }
-  small { opacity: .5; font-size: 12px; max-width: 320px; }
+  button[disabled] { cursor: wait; }
+  /* Green only once the laptop itself answered, never merely on "message sent". */
+  button.up {
+    background: linear-gradient(145deg, #22c55e, #15803d);
+    box-shadow: 0 20px 40px rgba(34,197,94,.4), inset 0 -6px 12px rgba(0,0,0,.25);
+  }
+  button.waiting { background: linear-gradient(145deg, #a16207, #713f12); box-shadow: none; }
+  #dot { font-size: 14px; min-height: 20px; opacity: .9; }
+  #status { min-height: 44px; font-size: 16px; max-width: 340px; opacity: .9; }
+  .ok { color: #4ade80; } .err { color: #f87171; } .warn { color: #fbbf24; }
+  small { opacity: .5; font-size: 12px; max-width: 340px; }
   a { color: #fdba74; }
+  label { font-size: 13px; opacity: .7; }
 </style>
 </head>
 <body>
   <h1>Start laptop server</h1>
   <button id="go">START<br>LAPTOP</button>
+  <div id="dot"></div>
   <div id="status"></div>
   <small id="hint"></small>
   <label for="runner">Private laptop link (from current_url.txt)</label>
   <input id="runner" type="password" autocomplete="off" placeholder="https://.../chatgpt?k=..." style="max-width:100%;width:320px;padding:12px">
-  <a id="chatgpt" href="#" style="padding:12px">Open ChatGPT on laptop</a>
+  <a id="chatgpt" href="#" style="padding:10px">Open ChatGPT on laptop</a>
+  <a id="files" href="#" style="padding:4px">Open recent files</a>
 
 <script>
-  document.getElementById("chatgpt").addEventListener("click", (event) => {
-    event.preventDefault();
-    try {
-      const url = new URL(document.getElementById("runner").value.trim());
-      if (url.protocol !== "https:" || url.username || url.password || !url.searchParams.get("k")) throw new Error("Invalid link");
-      url.pathname = "/chatgpt";
-      url.hash = "";
-      location.assign(url.href);
-    } catch {
-      document.getElementById("status").textContent = "Enter your private HTTPS laptop link first.";
-    }
-  });
   // Secrets live only in the URL hash: #<topic>:<secret>
   // They are never sent to GitHub (the hash stays in the browser).
   const raw = decodeURIComponent(location.hash.slice(1));
@@ -65,7 +63,120 @@
 
   const btn = document.getElementById("go");
   const status = document.getElementById("status");
+  const dot = document.getElementById("dot");
   const hint = document.getElementById("hint");
+  const runner = document.getElementById("runner");
+
+  const STORE_KEY = "laptopRunnerLink";
+  const stored = localStorage.getItem(STORE_KEY);
+  if (stored) runner.value = stored;
+  runner.addEventListener("change", () => {
+    const value = runner.value.trim();
+    if (value) localStorage.setItem(STORE_KEY, value);
+    else localStorage.removeItem(STORE_KEY);
+    check();
+  });
+
+  function laptopURL() {
+    try {
+      const url = new URL(runner.value.trim());
+      if (url.protocol !== "https:" || url.username || url.password) return null;
+      if (!url.searchParams.get("k")) return null;
+      return url;
+    } catch { return null; }
+  }
+
+  function openPath(path) {
+    const url = laptopURL();
+    if (!url) {
+      status.className = "err";
+      status.textContent = "Enter your private HTTPS laptop link first.";
+      return;
+    }
+    url.pathname = path;
+    url.hash = "";
+    location.assign(url.href);
+  }
+
+  document.getElementById("chatgpt").addEventListener("click", (e) => {
+    e.preventDefault(); openPath("/chatgpt");
+  });
+  document.getElementById("files").addEventListener("click", (e) => {
+    e.preventDefault(); openPath("/files");
+  });
+
+  // -- Liveness ------------------------------------------------------------
+  // /health is the only answer that proves the laptop itself replied: ngrok's
+  // offline page carries no CORS header, so this fetch fails whenever the
+  // server is down, even though the domain still responds with an error page.
+  function healthOK(origin, ms) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), ms);
+    return fetch(origin + "/health?t=" + Date.now(),
+                 { mode: "cors", cache: "no-store", signal: ctl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => Boolean(body && body.ok))
+      .catch(() => false)
+      .finally(() => clearTimeout(timer));
+  }
+
+  function domainAnswers(origin, ms) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), ms);
+    return fetch(origin + "/manifest.webmanifest?t=" + Date.now(),
+                 { mode: "no-cors", cache: "no-store", signal: ctl.signal })
+      .then(() => true).catch(() => false)
+      .finally(() => clearTimeout(timer));
+  }
+
+  async function probe(ms) {
+    const url = laptopURL();
+    if (!url) return "unknown";
+    if (await healthOK(url.origin, ms)) return "up";
+    if (await domainAnswers(url.origin, ms)) return "edge";
+    return "down";
+  }
+
+  function paint(state) {
+    btn.classList.remove("up", "waiting");
+    if (state === "up") {
+      btn.classList.add("up");
+      dot.className = "ok";
+      dot.textContent = "● Server is answering";
+    } else if (state === "edge") {
+      dot.className = "warn";
+      dot.textContent = "● Answering, but too old to confirm — update the laptop";
+    } else if (state === "down") {
+      dot.className = "err";
+      dot.textContent = "● No answer from the laptop";
+    } else {
+      dot.className = "";
+      dot.textContent = runner.value.trim()
+        ? "● Checking…"
+        : "● Paste your private link below to see the status";
+    }
+  }
+
+  async function check() {
+    if (!laptopURL()) { paint("unknown"); return "unknown"; }
+    paint("unknown");
+    const state = await probe(8000);
+    paint(state);
+    return state;
+  }
+
+  async function waitUntilUp(totalMs) {
+    const deadline = Date.now() + totalMs;
+    btn.classList.add("waiting");
+    while (Date.now() < deadline) {
+      const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+      status.className = "";
+      status.textContent = "Sent. Waiting for the laptop to answer… " + left + "s";
+      if (await probe(5000) === "up") return true;
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+    return false;
+  }
 
   if (!TOPIC || !SECRET) {
     btn.disabled = true;
@@ -73,32 +184,47 @@
     status.textContent = "Missing config.";
     hint.innerHTML = "Open this page with <code>#topic:secret</code> at the end of the URL, then Add to Home Screen.";
   } else {
-    hint.textContent = "After tapping, the laptop server starts in ~10–15s. Then open your ngrok app icons.";
+    hint.textContent = "The button turns green only once the laptop actually answers.";
   }
 
   btn.addEventListener("click", async () => {
     btn.disabled = true;
+    btn.classList.remove("up");
     status.className = "";
-    status.textContent = "Sending...";
+    status.textContent = "Sending…";
     try {
       const r = await fetch("https://ntfy.sh/" + encodeURIComponent(TOPIC), {
         method: "POST",
         body: SECRET,
       });
-      if (r.ok) {
-        status.className = "ok";
-        status.textContent = "Sent. Laptop is starting the server (~10–15s).";
-      } else {
+      if (!r.ok) {
+        btn.classList.remove("waiting");
         status.className = "err";
         status.textContent = "ntfy error: HTTP " + r.status;
+        return;
+      }
+      const up = await waitUntilUp(120000);
+      btn.classList.remove("waiting");
+      if (up) {
+        paint("up");
+        status.className = "ok";
+        status.textContent = "Server is up. Your links work now.";
+      } else {
+        paint(await probe(8000));
+        status.className = "err";
+        status.textContent = "Message delivered, but the laptop never answered (2 min).";
       }
     } catch (e) {
+      btn.classList.remove("waiting");
       status.className = "err";
       status.textContent = "Network: " + e.message;
     } finally {
-      setTimeout(() => { btn.disabled = false; }, 4000);
+      btn.disabled = false;
     }
   });
+
+  check();
+  setInterval(() => { if (!btn.disabled) check(); }, 30000);
 </script>
 </body>
 </html>
