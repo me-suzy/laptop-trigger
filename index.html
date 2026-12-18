@@ -53,6 +53,7 @@
   <a id="chatgpt" href="#" style="padding:10px">Open ChatGPT on laptop</a>
   <a id="claude" href="#" style="padding:4px">Open Claude on laptop</a>
   <a id="files" href="#" style="padding:4px">Open recent files</a>
+  <small>First time in a browser, ngrok shows a warning page: tap Visit Site once and it stays away for 7 days. If a link lands on "Key needed", tap it again.</small>
 
 <script>
   // Secrets live only in the URL hash: #<topic>:<secret>
@@ -127,24 +128,9 @@
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), ms);
     return fetch(origin + "/health?t=" + Date.now(),
-                 { mode: "cors", cache: "no-store", signal: ctl.signal })
+                 { method: "POST", mode: "cors", cache: "no-store", signal: ctl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((body) => Boolean(body && body.ok))
-      .catch(() => false)
-      .finally(() => clearTimeout(timer));
-  }
-
-  // Works against every build, new or old: the app answers a valid key with a
-  // 302 to the same path, which surfaces here as an opaqueredirect. ngrok's
-  // offline page is a plain 404, so it cannot produce one.
-  function redirectsLikeServer(url, ms) {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), ms);
-    const probeURL = url.origin + "/?k=" +
-      encodeURIComponent(url.searchParams.get("k")) + "&t=" + Date.now();
-    return fetch(probeURL, { mode: "no-cors", redirect: "manual",
-                             cache: "no-store", signal: ctl.signal })
-      .then((r) => r.type === "opaqueredirect")
       .catch(() => false)
       .finally(() => clearTimeout(timer));
   }
@@ -161,7 +147,6 @@
   async function probe(ms) {
     const url = laptopURL();
     if (!url) return "unknown";
-    if (await redirectsLikeServer(url, ms)) return "up";
     if (await healthOK(url.origin, ms)) return "up";
     if (await domainAnswers(url.origin, ms)) return "edge";
     return "down";
