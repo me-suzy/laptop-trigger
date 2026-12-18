@@ -53,6 +53,7 @@
   <a id="chatgpt" href="#" style="padding:10px">Open ChatGPT on laptop</a>
   <a id="claude" href="#" style="padding:4px">Open Claude on laptop</a>
   <a id="files" href="#" style="padding:4px">Open recent files</a>
+  <a id="direct" href="#" target="_blank" rel="noopener" style="padding:4px">Send start message directly</a>
   <small>First time in a browser, ngrok shows a warning page: tap Visit Site once and it stays away for 7 days. If a link lands on "Key needed", tap it again.</small>
 
 <script>
@@ -119,6 +120,7 @@
   document.getElementById("files").addEventListener("click", (e) => {
     e.preventDefault(); openPath("/files");
   });
+  document.getElementById("direct").href = publishURL();
 
   // -- Liveness ------------------------------------------------------------
   // /health is the only answer that proves the laptop itself replied: ngrok's
@@ -202,19 +204,16 @@
     hint.textContent = "The button turns green only once the laptop actually answers.";
   }
 
-  // ntfy publishes on a plain GET, and no CORS rule applies to an image load.
-  // A cross-origin POST is refused on this user's devices, so this is the only
-  // way the start message reliably leaves the phone.
+  function publishURL() {
+    return "https://ntfy.sh/" + encodeURIComponent(TOPIC) + "/publish?message="
+         + encodeURIComponent(SECRET);
+  }
+
+  // A request started by this page - fetch or image - is refused on the user's
+  // devices, while opening the same URL is not. That is how content blockers
+  // behave: they stop subresources, not navigations. So the button navigates.
   function publishStart() {
-    return new Promise((resolve) => {
-      const img = new Image();
-      const done = () => resolve();
-      img.onload = done;
-      img.onerror = done;          // ntfy answers JSON, so an error is expected
-      setTimeout(done, 6000);
-      img.src = "https://ntfy.sh/" + encodeURIComponent(TOPIC) + "/publish?message="
-              + encodeURIComponent(SECRET) + "&t=" + Date.now();
-    });
+    return Boolean(window.open(publishURL(), "_blank"));
   }
 
   async function announceResult(up) {
@@ -231,17 +230,23 @@
   }
 
   btn.addEventListener("click", async () => {
-    btn.disabled = true;
     btn.classList.remove("up");
     status.className = "";
-    status.textContent = "Sending\u2026";
+    if (!publishStart()) {
+      status.className = "err";
+      status.textContent = "Your browser blocked the new tab. Use the direct "
+        + "link below - it does the same thing.";
+      check();
+      return;
+    }
+    btn.disabled = true;
+    status.textContent = "Sent\u2026";
     try {
-      await publishStart();
       await announceResult(await waitUntilUp(120000));
     } catch (e) {
       btn.classList.remove("waiting");
       status.className = "err";
-      status.textContent = "Could not send the start message: " + e.message;
+      status.textContent = "Could not start the laptop: " + e.message;
       check();
     } finally {
       btn.disabled = false;
