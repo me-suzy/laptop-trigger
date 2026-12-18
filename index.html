@@ -202,9 +202,10 @@
     hint.textContent = "The button turns green only once the laptop actually answers.";
   }
 
-  // ntfy also publishes on a plain GET, and no CORS rule applies to an image
-  // load - so this still gets through where the fetch above is refused.
-  function publishByImage() {
+  // ntfy publishes on a plain GET, and no CORS rule applies to an image load.
+  // A cross-origin POST is refused on this user's devices, so this is the only
+  // way the start message reliably leaves the phone.
+  function publishStart() {
     return new Promise((resolve) => {
       const img = new Image();
       const done = () => resolve();
@@ -225,7 +226,7 @@
     } else {
       paint(await probe(8000));
       status.className = "err";
-      status.textContent = "Message sent, but the laptop never answered (2 min).";
+      status.textContent = "Message sent, but the laptop never answered (2 min). Is it awake?";
     }
   }
 
@@ -235,22 +236,7 @@
     status.className = "";
     status.textContent = "Sending\u2026";
     try {
-      try {
-        const r = await fetch("https://ntfy.sh/" + encodeURIComponent(TOPIC), {
-          method: "POST",
-          body: SECRET,
-        });
-        if (!r.ok) {
-          btn.classList.remove("waiting");
-          status.className = "err";
-          status.textContent = "ntfy refused the message: HTTP " + r.status;
-          check();
-          return;
-        }
-      } catch (e) {
-        status.textContent = "Sending another way\u2026";
-        await publishByImage();
-      }
+      await publishStart();
       await announceResult(await waitUntilUp(120000));
     } catch (e) {
       btn.classList.remove("waiting");
