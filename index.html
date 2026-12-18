@@ -202,40 +202,60 @@
     hint.textContent = "The button turns green only once the laptop actually answers.";
   }
 
+  // ntfy also publishes on a plain GET, and no CORS rule applies to an image
+  // load - so this still gets through where the fetch above is refused.
+  function publishByImage() {
+    return new Promise((resolve) => {
+      const img = new Image();
+      const done = () => resolve();
+      img.onload = done;
+      img.onerror = done;          // ntfy answers JSON, so an error is expected
+      setTimeout(done, 6000);
+      img.src = "https://ntfy.sh/" + encodeURIComponent(TOPIC) + "/publish?message="
+              + encodeURIComponent(SECRET) + "&t=" + Date.now();
+    });
+  }
+
+  async function announceResult(up) {
+    btn.classList.remove("waiting");
+    if (up) {
+      paint("up");
+      status.className = "ok";
+      status.textContent = "Server is up. Your links work now.";
+    } else {
+      paint(await probe(8000));
+      status.className = "err";
+      status.textContent = "Message sent, but the laptop never answered (2 min).";
+    }
+  }
+
   btn.addEventListener("click", async () => {
     btn.disabled = true;
     btn.classList.remove("up");
     status.className = "";
-    status.textContent = "Sending…";
+    status.textContent = "Sending\u2026";
     try {
-      const r = await fetch("https://ntfy.sh/" + encodeURIComponent(TOPIC), {
-        method: "POST",
-        body: SECRET,
-      });
-      if (!r.ok) {
-        btn.classList.remove("waiting");
-        status.className = "err";
-        status.textContent = "ntfy refused the message: HTTP " + r.status;
-        check();
-        return;
+      try {
+        const r = await fetch("https://ntfy.sh/" + encodeURIComponent(TOPIC), {
+          method: "POST",
+          body: SECRET,
+        });
+        if (!r.ok) {
+          btn.classList.remove("waiting");
+          status.className = "err";
+          status.textContent = "ntfy refused the message: HTTP " + r.status;
+          check();
+          return;
+        }
+      } catch (e) {
+        status.textContent = "Sending another way\u2026";
+        await publishByImage();
       }
-      const up = await waitUntilUp(120000);
-      btn.classList.remove("waiting");
-      if (up) {
-        paint("up");
-        status.className = "ok";
-        status.textContent = "Server is up. Your links work now.";
-      } else {
-        paint(await probe(8000));
-        status.className = "err";
-        status.textContent = "Message delivered, but the laptop never answered (2 min).";
-      }
+      await announceResult(await waitUntilUp(120000));
     } catch (e) {
-      // The laptop may well be up; this only means ntfy.sh was unreachable.
       btn.classList.remove("waiting");
       status.className = "err";
-      status.textContent = "Could not reach ntfy.sh - an ad blocker or network "
-        + "filter is the usual cause. The laptop status below is still accurate.";
+      status.textContent = "Could not send the start message: " + e.message;
       check();
     } finally {
       btn.disabled = false;
