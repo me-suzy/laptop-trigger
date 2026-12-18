@@ -51,6 +51,7 @@
   <label for="runner">Private laptop link (from current_url.txt)</label>
   <input id="runner" type="password" autocomplete="off" placeholder="https://.../chatgpt?k=..." style="max-width:100%;width:320px;padding:12px">
   <a id="chatgpt" href="#" style="padding:10px">Open ChatGPT on laptop</a>
+  <a id="claude" href="#" style="padding:4px">Open Claude on laptop</a>
   <a id="files" href="#" style="padding:4px">Open recent files</a>
 
 <script>
@@ -110,6 +111,9 @@
 
   document.getElementById("chatgpt").addEventListener("click", (e) => {
     e.preventDefault(); openPath("/chatgpt");
+  });
+  document.getElementById("claude").addEventListener("click", (e) => {
+    e.preventDefault(); openPath("/claude");
   });
   document.getElementById("files").addEventListener("click", (e) => {
     e.preventDefault(); openPath("/files");
