@@ -215,7 +215,8 @@
       if (!r.ok) {
         btn.classList.remove("waiting");
         status.className = "err";
-        status.textContent = "ntfy error: HTTP " + r.status;
+        status.textContent = "ntfy refused the message: HTTP " + r.status;
+        check();
         return;
       }
       const up = await waitUntilUp(120000);
@@ -230,9 +231,12 @@
         status.textContent = "Message delivered, but the laptop never answered (2 min).";
       }
     } catch (e) {
+      // The laptop may well be up; this only means ntfy.sh was unreachable.
       btn.classList.remove("waiting");
       status.className = "err";
-      status.textContent = "Network: " + e.message;
+      status.textContent = "Could not reach ntfy.sh - an ad blocker or network "
+        + "filter is the usual cause. The laptop status below is still accurate.";
+      check();
     } finally {
       btn.disabled = false;
     }
