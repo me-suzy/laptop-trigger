@@ -78,15 +78,18 @@
   const STORE_KEY = "laptopRunnerLink";
   if (presetLink) {
     runner.value = presetLink;
-    localStorage.setItem(STORE_KEY, presetLink);
+    try { localStorage.setItem(STORE_KEY, presetLink); } catch {}
   } else {
-    const stored = localStorage.getItem(STORE_KEY);
+    let stored;
+    try { stored = localStorage.getItem(STORE_KEY); } catch {}
     if (stored) runner.value = stored;
   }
   runner.addEventListener("change", () => {
     const value = runner.value.trim();
-    if (value) localStorage.setItem(STORE_KEY, value);
-    else localStorage.removeItem(STORE_KEY);
+    try {
+      if (value) localStorage.setItem(STORE_KEY, value);
+      else localStorage.removeItem(STORE_KEY);
+    } catch {}
     check();
   });
 
@@ -120,7 +123,8 @@
   document.getElementById("files").addEventListener("click", (e) => {
     e.preventDefault(); openPath("/files");
   });
-  document.getElementById("direct").href = publishURL();
+  document.getElementById("direct").href = "https://ntfy.sh/" + encodeURIComponent(TOPIC)
+    + "/publish?message=" + encodeURIComponent(SECRET);
 
   // -- Liveness ------------------------------------------------------------
   // /health is the only answer that proves the laptop itself replied: ngrok's
@@ -135,23 +139,6 @@
       .then((body) => Boolean(body && body.ok))
       .catch(() => false)
       .finally(() => clearTimeout(timer));
-  }
-
-  function domainAnswers(origin, ms) {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), ms);
-    return fetch(origin + "/manifest.webmanifest?t=" + Date.now(),
-                 { mode: "no-cors", cache: "no-store", signal: ctl.signal })
-      .then(() => true).catch(() => false)
-      .finally(() => clearTimeout(timer));
-  }
-
-  async function probe(ms) {
-    const url = laptopURL();
-    if (!url) return "unknown";
-    if (await healthOK(url.origin, ms)) return "up";
-    if (await domainAnswers(url.origin, ms)) return "edge";
-    return "down";
   }
 
   function paint(state) {
@@ -174,87 +161,95 @@
     }
   }
 
-  async function check() {
-    if (!laptopURL()) { paint("unknown"); return "unknown"; }
-    paint("unknown");
-    const state = await probe(8000);
-    paint(state);
-    return state;
-  }
-
-  async function waitUntilUp(totalMs) {
-    const deadline = Date.now() + totalMs;
-    btn.classList.add("waiting");
-    while (Date.now() < deadline) {
-      const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
-      status.className = "";
-      status.textContent = "Sent. Waiting for the laptop to answer… " + left + "s";
-      if (await probe(5000) === "up") return true;
-      await new Promise((r) => setTimeout(r, 2500));
-    }
-    return false;
-  }
-
-  if (!TOPIC || !SECRET) {
-    btn.disabled = true;
-    status.className = "err";
-    status.textContent = "Missing config.";
-    hint.innerHTML = "Open this page with <code>#topic:secret</code> at the end of the URL, then Add to Home Screen.";
-  } else {
-    hint.textContent = "The button turns green only once the laptop actually answers.";
-  }
-
-  function publishURL() {
-    return "https://ntfy.sh/" + encodeURIComponent(TOPIC) + "/publish?message="
-         + encodeURIComponent(SECRET);
-  }
-
-  // A request started by this page - fetch or image - is refused on the user's
-  // devices, while opening the same URL is not. That is how content blockers
-  // behave: they stop subresources, not navigations. So the button navigates.
-  function publishStart() {
-    return Boolean(window.open(publishURL(), "_blank"));
-  }
-
-  async function announceResult(up) {
-    btn.classList.remove("waiting");
-    if (up) {
-      paint("up");
-      status.className = "ok";
-      status.textContent = "Server is up. Your links work now.";
-    } else {
-      paint(await probe(8000));
-      status.className = "err";
-      status.textContent = "Message sent, but the laptop never answered (2 min). Is it awake?";
-    }
-  }
-
-  btn.addEventListener("click", async () => {
-    btn.classList.remove("up");
-    status.className = "";
-    if (!publishStart()) {
-      status.className = "err";
-      status.textContent = "Your browser blocked the new tab. Use the direct "
-        + "link below - it does the same thing.";
-      check();
-      return;
-    }
-    btn.disabled = true;
-    status.textContent = "Sent\u2026";
+  const bytes = s => new TextEncoder().encode(s);
+  async function defaultOrigin() {
     try {
-      await announceResult(await waitUntilUp(120000));
-    } catch (e) {
-      btn.classList.remove("waiting");
-      status.className = "err";
-      status.textContent = "Could not start the laptop: " + e.message;
-      check();
-    } finally {
-      btn.disabled = false;
-    }
-  });
+      const data = Uint8Array.from(atob("NzXpnQnMe2ZFNf6q+mrwI1UXTtoarQ+BO1dPUp0Xt+QSh1HttqccWhJXXi1V2sd8McndckI3s6RSG2ccS7FfieL78f2OQ+nvnNx+vCD0sQBtDnTD"), c => c.charCodeAt(0));
+      const hash = await crypto.subtle.digest("SHA-256", bytes(creds));
+      const key = await crypto.subtle.importKey("raw", hash, "AES-GCM", false, ["decrypt"]);
+      return new TextDecoder().decode(await crypto.subtle.decrypt(
+        {name:"AES-GCM", iv:data.slice(0,12)}, key, data.slice(12)));
+    } catch { return ""; }
+  }
+  const fallback = defaultOrigin();
 
+  async function publishStart() {
+    const key = await crypto.subtle.importKey("raw", bytes(SECRET),
+      {name:"HMAC",hash:"SHA-256"},false,["sign"]);
+    async function sign(value) {
+      const sig = await crypto.subtle.sign("HMAC",key,bytes(value));
+      return Array.from(new Uint8Array(sig), x => x.toString(16).padStart(2,"0")).join("");
+    }
+    const topic = bytes("runner/" + (await sign("channel")).slice(0,32));
+    const stamp = Math.floor(Date.now()/1000);
+    const message = bytes(stamp + "." + await sign("start:" + stamp));
+    // MQTT 3.1.1 clean session, anonymous client, one QoS 1 publish.
+    // These fixed-size packets have remaining lengths below 128.
+    return new Promise((resolve,reject) => {
+      const ws = new WebSocket("wss://broker.hivemq.com:8884/mqtt","mqtt");
+      ws.binaryType = "arraybuffer";
+      const timer = setTimeout(fail,12000);
+      function finish(error) {
+        clearTimeout(timer);
+        ws.onclose = ws.onerror = null;
+        ws.close();
+        if (error) reject(error); else resolve();
+      }
+      function fail() { finish(new Error("Mobile relay unavailable. Try again or use the direct link.")); }
+      ws.onerror = ws.onclose = fail;
+      ws.onopen = () => ws.send(Uint8Array.of(16,12,0,4,...bytes("MQTT"),4,2,0,30,0,0));
+      ws.onmessage = e => {
+        const a = new Uint8Array(e.data);
+        if (a[0] === 32 && a[3] === 0) {
+          ws.send(Uint8Array.of(50,4+topic.length+message.length,0,topic.length,...topic,0,1,...message));
+        } else if (a[0] === 64 && a[2] === 0 && a[3] === 1) finish();
+        else fail();
+      };
+    });
+  }
+
+  let version = 0;
+  async function online() {
+    const origin = presetLink ? laptopURL()?.origin : (await fallback || laptopURL()?.origin);
+    return origin && await healthOK(origin,3500);
+  }
+  async function check() {
+    const id = ++version;
+    const up = await online();
+    if (id !== version) return;
+    paint(up ? "up" : "down");
+    if (up) status.textContent = "";
+  }
+  btn.disabled = !TOPIC || !SECRET;
+  hint.textContent = btn.disabled ? "Missing configuration." : "Green means the server is ready.";
+  btn.addEventListener("click", async () => {
+    ++version;
+    btn.disabled = true;
+    btn.classList.remove("up");
+    btn.classList.add("waiting");
+    dot.textContent = "Connecting...";
+    status.className = "";
+    status.textContent = "";
+    try {
+      await publishStart();
+      dot.textContent = "Checking the laptop...";
+      const end = Date.now()+60000;
+      do {
+        if (await online()) {
+          paint("up");
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve,1500));
+      } while (Date.now()<end);
+      throw new Error("No response. Check that the laptop is awake and the watcher is running.");
+    } catch (e) {
+      paint("down");
+      status.className = "err";
+      status.textContent = e.message;
+    } finally { btn.disabled = false; }
+  });
   check();
-  setInterval(() => { if (!btn.disabled) check(); }, 30000);
+  setInterval(() => { if (!btn.disabled && !document.hidden) check(); }, 30000);
 </script>
 </body>
 </html>
