@@ -53,7 +53,7 @@
   <a id="chatgpt" href="#" style="padding:10px">Open ChatGPT on laptop</a>
   <a id="claude" href="#" style="padding:4px">Open Claude on laptop</a>
   <a id="files" href="#" style="padding:4px">Open recent files</a>
-  <a id="direct" href="#" target="_blank" rel="noopener" style="padding:4px">Send start message directly</a>
+  <a id="direct" href="#" style="padding:4px">Send start message directly</a>
   <small>First time in a browser, ngrok shows a warning page: tap Visit Site once and it stays away for 7 days. Green confirms connectivity only. Apps require a current private link.</small>
 
 <script>
@@ -80,6 +80,38 @@
   const access = document.createElement("small");
   access.setAttribute("role", "status");
   runner.after(access);
+  const picker = document.createElement("input");
+  picker.type = "file";
+  picker.accept = ".txt";
+  picker.hidden = true;
+  picker.id = "privateFile";
+  const label = document.createElement("label");
+  label.htmlFor = picker.id;
+  label.textContent = "Choose START-LAPTOP-v10.txt or current_url.txt";
+  label.style.cssText = "cursor:pointer;text-decoration:underline;color:#ffc780";
+  label.hidden = true;
+  access.after(label, picker);
+  let pendingPath = "";
+  picker.addEventListener("change", async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    picker.value = "";
+    try {
+      if (file.size > 16384) throw Error();
+      const first = (await file.text()).split("\n")[0].trim();
+      const parsed = new URL(first);
+      const value = parsed.origin === location.origin
+        ? decodeURIComponent(parsed.hash.slice(1)).split("|")[1] : first;
+      const expected = await fallback;
+      if (!expected || parseLink(value)?.origin !== expected || !await usable(value)) throw Error();
+      ready = configure(value, false);
+      await ready;
+      if (pendingPath) await openPath(pendingPath);
+      else check();
+    } catch {
+      access.textContent = "Invalid file. Choose the current private link for this laptop.";
+    }
+  });
   function parseLink(value) {
     try {
       const url = new URL(value.trim());
@@ -114,6 +146,7 @@
     const link = valid ? value : allowSaved && await usable(saved) ? saved : "";
     if (id !== revision) return;
     runner.value = link;
+    label.hidden = Boolean(link);
     saveLink(link);
     access.textContent = link ? "" : (value || saved ? "Private link expired or invalid. " : "") + promptLink;
     if (presetLink && !valid) {
@@ -134,11 +167,14 @@
     await ready;
     const url = laptopURL();
     if (!url || !await usable(url.href)) {
+      pendingPath = path;
+      label.hidden = false;
       runner.focus();
       status.className = "err";
-      status.textContent = "Enter your private HTTPS laptop link first.";
+      status.textContent = "Choose the private file below or paste the laptop link.";
       return;
     }
+    pendingPath = "";
     url.pathname = path;
     url.hash = "";
     location.assign(url.href);
@@ -153,8 +189,10 @@
   document.getElementById("files").addEventListener("click", (e) => {
     e.preventDefault(); openPath("/files");
   });
-  document.getElementById("direct").href = "https://ntfy.sh/" + encodeURIComponent(TOPIC)
-    + "/publish?message=" + encodeURIComponent(SECRET);
+  document.getElementById("direct").addEventListener("click", event => {
+    event.preventDefault();
+    if (!btn.disabled) btn.click();
+  });
 
   // -- Liveness ------------------------------------------------------------
   // /health is the only answer that proves the laptop itself replied: ngrok's
@@ -225,7 +263,7 @@
         ws.close();
         if (error) reject(error); else resolve();
       }
-      function fail() { finish(new Error("Mobile relay unavailable. Try again or use the direct link.")); }
+      function fail() { finish(new Error("Mobile relay unavailable. Try again in a moment.")); }
       ws.onerror = ws.onclose = fail;
       ws.onopen = () => ws.send(Uint8Array.of(16,12,0,4,...bytes("MQTT"),4,2,0,30,0,0));
       ws.onmessage = e => {
