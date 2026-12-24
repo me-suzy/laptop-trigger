@@ -54,13 +54,14 @@
   <a id="claude" href="#" style="padding:4px">Open Claude on laptop</a>
   <a id="files" href="#" style="padding:4px">Open recent files</a>
   <a id="direct" href="#" target="_blank" rel="noopener" style="padding:4px">Send start message directly</a>
-  <small>First time in a browser, ngrok shows a warning page: tap Visit Site once and it stays away for 7 days. If a link lands on "Key needed", tap it again.</small>
+  <small>First time in a browser, ngrok shows a warning page: tap Visit Site once and it stays away for 7 days. Green confirms connectivity only. Apps require a current private link.</small>
 
 <script>
   // Secrets live only in the URL hash: #<topic>:<secret>
   // They are never sent to GitHub (the hash stays in the browser).
   // Optional third part after "|" carries the private laptop link, so one
   // bookmark sets everything up: #<topic>:<secret>|<https://host/?k=...>
+  window.addEventListener("hashchange", () => location.reload());
   const raw = decodeURIComponent(location.hash.slice(1));
   const bar = raw.indexOf("|");
   const creds = bar > -1 ? raw.slice(0, bar) : raw;
@@ -76,35 +77,64 @@
   const runner = document.getElementById("runner");
 
   const STORE_KEY = "laptopRunnerLink";
-  if (presetLink) {
-    runner.value = presetLink;
-    try { localStorage.setItem(STORE_KEY, presetLink); } catch {}
-  } else {
-    let stored;
-    try { stored = localStorage.getItem(STORE_KEY); } catch {}
-    if (stored) runner.value = stored;
-  }
-  runner.addEventListener("change", () => {
-    const value = runner.value.trim();
+  const access = document.createElement("small");
+  access.setAttribute("role", "status");
+  runner.after(access);
+  function parseLink(value) {
     try {
-      if (value) localStorage.setItem(STORE_KEY, value);
-      else localStorage.removeItem(STORE_KEY);
-    } catch {}
-    check();
-  });
-
-  function laptopURL() {
-    try {
-      const url = new URL(runner.value.trim());
+      const url = new URL(value.trim());
       if (url.protocol !== "https:" || url.username || url.password) return null;
-      if (!url.searchParams.get("k")) return null;
+      if (url.searchParams.getAll("k").length !== 1 || !url.searchParams.get("k")) return null;
       return url;
     } catch { return null; }
   }
 
-  function openPath(path) {
+  // Reject the retired key in old bookmarks without publishing any active credential.
+  async function usable(value) {
+    const url = parseLink(value);
+    if (!url) return false;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url.searchParams.get("k")));
+    return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("") !== "5bd54f671c0942b6fd5a8c91cbb10eb7d72816eb1779b8657f39b8a36406800f";
+  }
+  function storedLink() {
+    try { return localStorage.getItem(STORE_KEY) || ""; } catch { return ""; }
+  }
+  function saveLink(value) {
+    try {
+      if (value) localStorage.setItem(STORE_KEY, value);
+      else localStorage.removeItem(STORE_KEY);
+    } catch {}
+  }
+  const promptLink = "Paste the first line of current_url.txt here to access files and apps.";
+  let revision = 0;
+  async function configure(value, allowSaved) {
+    const id = ++revision;
+    const saved = storedLink();
+    const valid = await usable(value);
+    const link = valid ? value : allowSaved && await usable(saved) ? saved : "";
+    if (id !== revision) return;
+    runner.value = link;
+    saveLink(link);
+    access.textContent = link ? "" : (value || saved ? "Private link expired or invalid. " : "") + promptLink;
+    if (presetLink && !valid) {
+      history.replaceState(null, "", location.pathname + location.search + "#" + creds);
+    }
+  }
+  let ready = configure(presetLink, true);
+  runner.addEventListener("change", () => {
+    ready = configure(runner.value.trim(), false);
+    ready.then(check);
+  });
+  window.addEventListener("storage", event => {
+    if (event.key === STORE_KEY) ready = configure(event.newValue || "", false);
+  });
+  function laptopURL() { return parseLink(runner.value); }
+
+  async function openPath(path) {
+    await ready;
     const url = laptopURL();
-    if (!url) {
+    if (!url || !await usable(url.href)) {
+      runner.focus();
       status.className = "err";
       status.textContent = "Enter your private HTTPS laptop link first.";
       return;
@@ -210,7 +240,8 @@
 
   let version = 0;
   async function online() {
-    const origin = presetLink ? laptopURL()?.origin : (await fallback || laptopURL()?.origin);
+    await ready;
+    const origin = laptopURL()?.origin || await fallback;
     return origin && await healthOK(origin,3500);
   }
   async function check() {
